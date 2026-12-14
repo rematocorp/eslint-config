@@ -67,17 +67,15 @@ describe('nestjs config', () => {
 			lint([...configs['typescript'], ...configs['nestjs'], own], '/repo/backend/src/a/Item.dto.ts', ''),
 			/Cannot redefine plugin "swagger"/,
 		)
-		assert.deepEqual(
-			await lint(
-				[
-					...configs['typescript'],
-					...nestjsConfig({ dto: { files: ['**/*.dto.ts'] }, plugins: { swagger } }),
-					own,
-				],
-				'/repo/backend/src/a/Item.ts',
-				'export const a = 1\n',
-			),
-			[],
-		)
+		const eslint = new ESLint({
+			cwd: '/repo/backend',
+			overrideConfigFile: true,
+			overrideConfig: [...configs['typescript'], ...nestjsConfig({ plugins: { swagger } }), own],
+		})
+		const config = await eslint.calculateConfigForFile('/repo/backend/src/a/Item.dto.ts')
+
+		assert.equal(config.plugins.swagger, swagger)
+		assert.equal(config.rules['swagger/api-property-type'][0], 2)
+		assert.equal(config.rules['swagger/api-property-contract'][0], 2)
 	})
 })

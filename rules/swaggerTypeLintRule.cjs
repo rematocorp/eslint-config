@@ -84,6 +84,45 @@ function dedupe(descriptors) {
 	return descriptors.filter((d, i) => descriptors.findIndex((other) => describe(other) === describe(d)) === i)
 }
 
+// The key of a non-computed object property (`type` or `'type'`), or null
+function getStaticKey(prop) {
+	if (prop.type !== 'Property' || prop.computed) {
+		return null
+	}
+
+	return prop.key.type === 'Identifier' ? prop.key.name : typeof prop.key.value === 'string' ? prop.key.value : null
+}
+
+// True when `name` is a runtime value (class, enum, value import) visible from `node`.
+// An autofix writes only such names, so the fixed code compiles.
+function isValueInScope(sourceCode, node, name) {
+	for (let scope = sourceCode.getScope(node); scope; scope = scope.upper) {
+		const variable = scope.set.get(name)
+		if (variable) {
+			return variable.defs.some(
+				(def) =>
+					def.type === 'ClassName' ||
+					def.type === 'TSEnumName' ||
+					def.type === 'Variable' ||
+					(def.type === 'ImportBinding' &&
+						def.parent.importKind !== 'type' &&
+						def.node.importKind !== 'type'),
+			)
+		}
+	}
+
+	return false
+}
+
+// Classes and enums that a descriptor names in code (primitives, Date and Object are globals)
+function getReferencedNames(descriptor) {
+	if (descriptor.kind === 'class' || descriptor.kind === 'enum') {
+		return descriptor.name ? [descriptor.name] : []
+	}
+
+	return descriptor.kind === 'array' ? descriptor.items.flatMap(getReferencedNames) : []
+}
+
 // Describes a TypeScript type in the terms @ApiProperty and @Type use
 function createTsTypeDescriber(checker) {
 	const typesBeingDescribed = new Set()
@@ -240,8 +279,7 @@ module.exports = {
 		}
 
 		function getDocumentedType(options) {
-			const option = (name) =>
-				options?.properties.find((prop) => prop.key.type === 'Identifier' && prop.key.name === name)
+			const option = (name) => options?.properties.find((prop) => getStaticKey(prop) === name)
 
 			const isArray = option('isArray')?.value
 			const wrap = (descriptor) =>
@@ -307,8 +345,7 @@ module.exports = {
 				const [options] = args
 				const hasUncheckableOption = options?.properties.some(
 					(prop) =>
-						prop.type !== 'Property' ||
-						(prop.key.type === 'Identifier' && ['oneOf', 'anyOf', 'allOf', '$ref'].includes(prop.key.name)),
+						getStaticKey(prop) === null || ['oneOf', 'anyOf', 'allOf', '$ref'].includes(getStaticKey(prop)),
 				)
 				if (hasUncheckableOption) {
 					return
@@ -328,7 +365,13 @@ module.exports = {
 					.join(' or ')
 
 				if (documented === undefined) {
-					const fixable = preferred && isFixable(preferred)
+					// An existing `isArray` key would conflict with the inserted option, so report without a fix
+					const hasIsArray = options?.properties.some((prop) => getStaticKey(prop) === 'isArray')
+					const fixable =
+						preferred &&
+						isFixable(preferred) &&
+						!hasIsArray &&
+						getReferencedNames(preferred).every((name) => isValueInScope(context.sourceCode, member, name))
 					context.report({
 						node: member,
 						message: `Property "${prop}" has no explicit type in @ApiProperty. Add ${expected}.`,
@@ -401,8 +444,10 @@ module.exports.nestedType = {
 		}
 		const describeTsType = createTsTypeDescriber(services.program.getTypeChecker())
 
+		// Local name of a value import of class-transformer's `Type`, and a value import with named specifiers to extend
 		let typeDecoratorName = null
 		let classTransformerImport = null
+		let otherTypeBinding = false
 
 		function getDecoratorCallee(decorator) {
 			const { expression } = decorator
@@ -426,31 +471,44 @@ module.exports.nestedType = {
 			return body.type === 'Identifier' ? body.name : undefined
 		}
 
+		// The fixes that make `Type` usable, or null when no safe fix exists
 		function addTypeImport(fixer) {
 			if (typeDecoratorName) {
 				return []
 			}
+			if (otherTypeBinding) {
+				return null
+			}
 			if (classTransformerImport) {
 				const named = classTransformerImport.specifiers.filter((s) => s.type === 'ImportSpecifier')
-				const last = named[named.length - 1]
 
-				return last ? [fixer.insertTextAfter(last, ', Type')] : []
+				return [fixer.insertTextAfter(named[named.length - 1], ', Type')]
 			}
 			const lastImport = context.sourceCode.ast.body.filter((node) => node.type === 'ImportDeclaration').pop()
 
-			return lastImport ? [fixer.insertTextAfter(lastImport, "\nimport { Type } from 'class-transformer'")] : []
+			return lastImport ? [fixer.insertTextAfter(lastImport, "\nimport { Type } from 'class-transformer'")] : null
 		}
 
 		return {
 			ImportDeclaration(node) {
-				if (node.source.value !== 'class-transformer') {
-					return
+				const isValueImport = node.importKind !== 'type'
+				for (const specifier of node.specifiers) {
+					const isTypeOfClassTransformer =
+						node.source.value === 'class-transformer' &&
+						isValueImport &&
+						specifier.type === 'ImportSpecifier' &&
+						specifier.importKind !== 'type' &&
+						specifier.imported.name === 'Type'
+					if (isTypeOfClassTransformer) {
+						typeDecoratorName = specifier.local.name
+					} else if (specifier.local.name === 'Type') {
+						otherTypeBinding = true
+					}
 				}
-				classTransformerImport = node
-				const specifier = node.specifiers.find(
-					(s) => s.type === 'ImportSpecifier' && s.imported.name === 'Type',
-				)
-				typeDecoratorName = specifier?.local.name ?? null
+				const hasNamedSpecifiers = node.specifiers.some((s) => s.type === 'ImportSpecifier')
+				if (node.source.value === 'class-transformer' && isValueImport && hasNamedSpecifiers) {
+					classTransformerImport = node
+				}
 			},
 
 			PropertyDefinition(member) {
@@ -473,6 +531,21 @@ module.exports.nestedType = {
 					: undefined
 
 				if (typeDecorator) {
+					const [factory] = typeDecorator.expression.arguments
+					const isArrayFactory =
+						factory?.type === 'ArrowFunctionExpression' && factory.body.type === 'ArrayExpression'
+					if (isArrayFactory) {
+						const [item] = factory.body.elements
+						const itemText =
+							factory.body.elements.length === 1 && item ? context.sourceCode.getText(item) : null
+						context.report({
+							node: typeDecorator,
+							message: `Property "${prop}" has @Type(() => [...]). class-transformer needs the item class, not an array: use @Type(() => ${itemText ?? 'ItemClass'}).`,
+							fix: itemText ? (fixer) => fixer.replaceText(factory.body, itemText) : null,
+						})
+
+						return
+					}
 					const documented = getTypeDecoratorClass(typeDecorator)
 					const allowed = [...classNames, ...(actual.some((d) => d.kind === 'date') ? ['Date'] : [])]
 					if (documented && allowed.length > 0 && !allowed.includes(documented)) {
@@ -492,13 +565,21 @@ module.exports.nestedType = {
 				context.report({
 					node: member,
 					message: `Property "${prop}" holds the class \`${className}\` but has no @Type. Add @Type(() => ${className}) so class-transformer creates the nested instance.`,
-					fix: (fixer) => [
-						...addTypeImport(fixer),
-						fixer.insertTextBefore(
-							decorators[0],
-							`@${typeDecoratorName ?? 'Type'}(() => ${className})\n\t`,
-						),
-					],
+					fix: isValueInScope(context.sourceCode, member, className)
+						? (fixer) => {
+								const importFixes = addTypeImport(fixer)
+
+								return importFixes
+									? [
+											...importFixes,
+											fixer.insertTextBefore(
+												decorators[0],
+												`@${typeDecoratorName ?? 'Type'}(() => ${className})\n\t`,
+											),
+										]
+									: null
+							}
+						: null,
 				})
 			},
 		}

@@ -59,12 +59,31 @@ ruleTester.run('swagger/api-property-type', swaggerTypeRule, {
 		{ name: 'nested arrays are skipped', code: dto('@ApiProperty({ type: [Number] }) coordinates!: number[][]') },
 		{ name: 'oneOf is skipped', code: dto('@ApiProperty({ oneOf: [] }) value!: number | string') },
 		{ name: 'non-literal options are skipped', code: dto('@ApiProperty(options) count!: number') },
+		{ name: 'quoted type key', code: dto("@ApiProperty({ 'type': Number }) count!: number") },
 		{
 			name: 'ApiProperty from another package is ignored',
 			code: "import { ApiProperty } from 'other'\nclass TestDto {\n@ApiProperty() count!: number\n}",
 		},
 	].map(withFile),
 	invalid: [
+		{
+			name: 'missing type with isArray is not fixed',
+			code: dto('@ApiProperty({ isArray: true }) ids!: number[]'),
+			output: null,
+			errors: [{ message: 'Property "ids" has no explicit type in @ApiProperty. Add `type: () => [Number]`.' }],
+		},
+		{
+			name: 'missing enum with isArray: false is not fixed',
+			code: dto('@ApiProperty({ isArray: false }) statuses!: Status[]'),
+			output: null,
+			errors: [{ message: /has no explicit type/ }],
+		},
+		{
+			name: 'missing type of a class that is not in scope is not fixed',
+			code: `namespace ns { export class Inner {} }\n${dto('@ApiProperty() inner!: ns.Inner')}`,
+			output: null,
+			errors: [{ message: 'Property "inner" has no explicit type in @ApiProperty. Add `type: () => Inner`.' }],
+		},
 		{
 			name: 'missing type, no options',
 			code: dto('@ApiProperty() count!: number'),
@@ -169,7 +188,6 @@ ruleTester.run('dto/nested-type', swaggerTypeRule.nestedType, {
 	valid: [
 		{ name: 'nested class', code: nestedDto('@Expose() @Type(() => NestedDto) nested!: NestedDto') },
 		{ name: 'nested array', code: nestedDto('@Expose() @Type(() => NestedDto) nested?: NestedDto[] | null') },
-		{ name: 'array factory', code: nestedDto('@Expose() @Type(() => [NestedDto]) nested!: NestedDto[]') },
 		{ name: 'Date', code: nestedDto('@Expose() @Type(() => Date) createdAt!: Date') },
 		{ name: 'primitives need no @Type', code: nestedDto('@Expose() count!: number') },
 		{
@@ -205,6 +223,52 @@ ruleTester.run('dto/nested-type', swaggerTypeRule.nestedType, {
 			code: "import { IsString } from 'class-validator'\nclass NestedDto {}\nclass TestDto {\n@IsString() nested!: NestedDto\n}",
 			output: "import { IsString } from 'class-validator'\nimport { Type } from 'class-transformer'\nclass NestedDto {}\nclass TestDto {\n@Type(() => NestedDto)\n\t@IsString() nested!: NestedDto\n}",
 			errors: [{ message: /has no @Type/ }],
+		},
+		{
+			name: 'array factory, which class-transformer cannot use',
+			code: nestedDto('@Expose() @Type(() => [NestedDto]) nested!: NestedDto[]'),
+			output: nestedDto('@Expose() @Type(() => NestedDto) nested!: NestedDto[]'),
+			errors: [
+				{
+					message:
+						'Property "nested" has @Type(() => [...]). class-transformer needs the item class, not an array: use @Type(() => NestedDto).',
+				},
+			],
+		},
+		{
+			name: 'namespace import of class-transformer, adding a named import',
+			code: "import * as ct from 'class-transformer'\nclass NestedDto {}\nclass TestDto {\n@ct.Expose() nested!: NestedDto\n}",
+			output: "import * as ct from 'class-transformer'\nimport { Type } from 'class-transformer'\nclass NestedDto {}\nclass TestDto {\n@Type(() => NestedDto)\n\t@ct.Expose() nested!: NestedDto\n}",
+			errors: [{ message: /has no @Type/ }],
+		},
+		{
+			name: 'no import to add Type after is not fixed',
+			code: 'declare function Expose(): PropertyDecorator\nclass NestedDto {}\nclass TestDto {\n@Expose() nested!: NestedDto\n}',
+			output: null,
+			errors: [{ message: /has no @Type/ }],
+		},
+		{
+			name: 'another Type binding is not fixed',
+			code: "import { Type } from '@nestjs/common'\nimport { IsString } from 'class-validator'\nclass NestedDto {}\nclass TestDto {\n@IsString() nested!: NestedDto\n}",
+			output: null,
+			errors: [{ message: /has no @Type/ }],
+		},
+		{
+			name: 'type-only import of Type is not fixed',
+			code: `import type { Type } from 'class-transformer'\n${nestedDto('@Expose() nested!: NestedDto', "import { Expose } from 'class-transformer'")}`,
+			output: null,
+			errors: [{ message: /has no @Type/ }],
+		},
+		{
+			name: 'class that is not in scope is not fixed',
+			code: `namespace ns { export class Inner {} }\n${nestedDto('@Expose() inner!: ns.Inner')}`,
+			output: null,
+			errors: [
+				{
+					message:
+						'Property "inner" holds the class `Inner` but has no @Type. Add @Type(() => Inner) so class-transformer creates the nested instance.',
+				},
+			],
 		},
 		{
 			name: '@Type with another class',
