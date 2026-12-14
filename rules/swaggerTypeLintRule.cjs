@@ -93,17 +93,18 @@ function getStaticKey(prop) {
 	return prop.key.type === 'Identifier' ? prop.key.name : typeof prop.key.value === 'string' ? prop.key.value : null
 }
 
-// True when `name` is a runtime value (class, enum, value import) visible from `node`.
+// True when `name` visible from `node` is only a class, an enum or a value import.
 // An autofix writes only such names, so the fixed code compiles.
 function isValueInScope(sourceCode, node, name) {
 	for (let scope = sourceCode.getScope(node); scope; scope = scope.upper) {
 		const variable = scope.set.get(name)
 		if (variable) {
-			return variable.defs.some(
+			// Every declaration must be a class, an enum or a value import: a `const` or a type alias
+			// with the same name could mean another value than the property type
+			return variable.defs.every(
 				(def) =>
 					def.type === 'ClassName' ||
 					def.type === 'TSEnumName' ||
-					def.type === 'Variable' ||
 					(def.type === 'ImportBinding' &&
 						def.parent.importKind !== 'type' &&
 						def.node.importKind !== 'type'),

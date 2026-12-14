@@ -274,6 +274,12 @@ ruleTester.run('dto/nested-type', swaggerTypeRule.nestedType, {
 			errors: [{ message: /has no @Type/ }],
 		},
 		{
+			name: 'a type alias with a same-name value is not fixed',
+			code: `namespace ns { export class Inner { x = 1 } }\nclass Wrong {}\ntype Inner = ns.Inner\nconst Inner = Wrong\n${nestedDto('@Expose() inner!: Inner')}`,
+			output: null,
+			errors: [{ message: /has no @Type/ }],
+		},
+		{
 			name: 'a local Type declaration is not fixed',
 			code: `${nestedDto('@Expose() nested!: NestedDto', "import { Expose } from 'class-transformer'")}\nconst Type = 1`,
 			output: null,
