@@ -85,6 +85,12 @@ ruleTester.run('swagger/api-property-type', swaggerTypeRule, {
 			errors: [{ message: 'Property "inner" has no explicit type in @ApiProperty. Add `type: () => Inner`.' }],
 		},
 		{
+			name: 'missing type of a qualified class with a same-name class in scope is not fixed',
+			code: `class Inner {}\nnamespace ns { export class Inner { x = 1 } }\n${dto('@ApiProperty() inner!: ns.Inner')}`,
+			output: null,
+			errors: [{ message: /has no explicit type/ }],
+		},
+		{
 			name: 'missing type, no options',
 			code: dto('@ApiProperty() count!: number'),
 			output: dto('@ApiProperty({ type: () => Number }) count!: number'),
@@ -253,6 +259,18 @@ ruleTester.run('dto/nested-type', swaggerTypeRule.nestedType, {
 			name: 'added import stays on its own line when code follows the last import',
 			code: "import * as ct from 'class-transformer'; class NestedDto {}\nclass TestDto {\n@ct.Expose() nested!: NestedDto\n}",
 			output: "import * as ct from 'class-transformer';\nimport { Type } from 'class-transformer'\n class NestedDto {}\nclass TestDto {\n@Type(() => NestedDto)\n\t@ct.Expose() nested!: NestedDto\n}",
+			errors: [{ message: /has no @Type/ }],
+		},
+		{
+			name: 'qualified class with a same-name class in scope is not fixed',
+			code: `class Inner {}\nnamespace ns { export class Inner { x = 1 } }\n${nestedDto('@Expose() inner!: ns.Inner')}`,
+			output: null,
+			errors: [{ message: /has no @Type/ }],
+		},
+		{
+			name: 'a local Type declaration is not fixed',
+			code: `${nestedDto('@Expose() nested!: NestedDto', "import { Expose } from 'class-transformer'")}\nconst Type = 1`,
+			output: null,
 			errors: [{ message: /has no @Type/ }],
 		},
 		{

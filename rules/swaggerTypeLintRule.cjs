@@ -114,6 +114,44 @@ function isValueInScope(sourceCode, node, name) {
 	return false
 }
 
+// True when any binding (value or type) named `name` is visible from `node`
+function hasBinding(sourceCode, node, name) {
+	for (let scope = sourceCode.getScope(node); scope; scope = scope.upper) {
+		if (scope.set.has(name)) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// Names the property's type annotation uses as plain type references (`Child`, `Child[]`, but not `ns.Child`).
+// A fix writes only such names, so the name means the same class in the decorator as in the annotation.
+function getAnnotationNames(member) {
+	const names = new Set()
+	const visit = (node) => {
+		if (!node || typeof node.type !== 'string') {
+			return
+		}
+		if (node.type === 'TSTypeReference' && node.typeName.type === 'Identifier') {
+			names.add(node.typeName.name)
+		}
+		for (const [key, value] of Object.entries(node)) {
+			if (key !== 'parent') {
+				;(Array.isArray(value) ? value : [value]).forEach(visit)
+			}
+		}
+	}
+	visit(member.typeAnnotation)
+
+	return names
+}
+
+// True when a fix can write `name` for this property
+function canWriteName(sourceCode, member, name) {
+	return getAnnotationNames(member).has(name) && isValueInScope(sourceCode, member, name)
+}
+
 // Classes and enums that a descriptor names in code (primitives, Date and Object are globals)
 function getReferencedNames(descriptor) {
 	if (descriptor.kind === 'class' || descriptor.kind === 'enum') {
@@ -371,7 +409,7 @@ module.exports = {
 						preferred &&
 						isFixable(preferred) &&
 						!hasIsArray &&
-						getReferencedNames(preferred).every((name) => isValueInScope(context.sourceCode, member, name))
+						getReferencedNames(preferred).every((name) => canWriteName(context.sourceCode, member, name))
 					context.report({
 						node: member,
 						message: `Property "${prop}" has no explicit type in @ApiProperty. Add ${expected}.`,
@@ -447,7 +485,6 @@ module.exports.nestedType = {
 		// Local name of a value import of class-transformer's `Type`, and a value import with named specifiers to extend
 		let typeDecoratorName = null
 		let classTransformerImport = null
-		let otherTypeBinding = false
 
 		function getDecoratorCallee(decorator) {
 			const { expression } = decorator
@@ -472,11 +509,12 @@ module.exports.nestedType = {
 		}
 
 		// The fixes that make `Type` usable, or null when no safe fix exists
-		function addTypeImport(fixer) {
+		function addTypeImport(fixer, member) {
 			if (typeDecoratorName) {
 				return []
 			}
-			if (otherTypeBinding) {
+			// Another `Type` (an import, a type-only import or a declaration) would collide with the added import
+			if (hasBinding(context.sourceCode, member, 'Type')) {
 				return null
 			}
 			if (classTransformerImport) {
@@ -507,8 +545,6 @@ module.exports.nestedType = {
 						specifier.imported.name === 'Type'
 					if (isTypeOfClassTransformer) {
 						typeDecoratorName = specifier.local.name
-					} else if (specifier.local.name === 'Type') {
-						otherTypeBinding = true
 					}
 				}
 				const hasNamedSpecifiers = node.specifiers.some((s) => s.type === 'ImportSpecifier')
@@ -573,9 +609,9 @@ module.exports.nestedType = {
 				context.report({
 					node: member,
 					message: `Property "${prop}" holds the class \`${className}\` but has no @Type. Add @Type(() => ${className}) so class-transformer creates the nested instance.`,
-					fix: isValueInScope(context.sourceCode, member, className)
+					fix: canWriteName(context.sourceCode, member, className)
 						? (fixer) => {
-								const importFixes = addTypeImport(fixer)
+								const importFixes = addTypeImport(fixer, member)
 
 								return importFixes
 									? [
