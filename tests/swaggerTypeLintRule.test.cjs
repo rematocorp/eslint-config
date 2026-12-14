@@ -256,6 +256,12 @@ ruleTester.run('dto/nested-type', swaggerTypeRule.nestedType, {
 			],
 		},
 		{
+			name: 'array factory with an expression item is not fixed',
+			code: nestedDto('@Expose() @Type(() => [(init(), NestedDto)]) nested!: NestedDto[]'),
+			output: null,
+			errors: [{ message: /use @Type\(\(\) => ItemClass\)/ }],
+		},
+		{
 			name: 'added import stays on its own line when code follows the last import',
 			code: "import * as ct from 'class-transformer'; class NestedDto {}\nclass TestDto {\n@ct.Expose() nested!: NestedDto\n}",
 			output: "import * as ct from 'class-transformer';\nimport { Type } from 'class-transformer'\n class NestedDto {}\nclass TestDto {\n@Type(() => NestedDto)\n\t@ct.Expose() nested!: NestedDto\n}",

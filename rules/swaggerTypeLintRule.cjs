@@ -578,10 +578,9 @@ module.exports.nestedType = {
 						factory?.type === 'ArrowFunctionExpression' && factory.body.type === 'ArrayExpression'
 					if (isArrayFactory) {
 						const [item] = factory.body.elements
+						// Fix only a plain class name: a spread or an expression could change what the factory returns
 						const itemText =
-							factory.body.elements.length === 1 && item && item.type !== 'SpreadElement'
-								? context.sourceCode.getText(item)
-								: null
+							factory.body.elements.length === 1 && item?.type === 'Identifier' ? item.name : null
 						context.report({
 							node: typeDecorator,
 							message: `Property "${prop}" has @Type(() => [...]). class-transformer needs the item class, not an array: use @Type(() => ${itemText ?? 'ItemClass'}).`,
