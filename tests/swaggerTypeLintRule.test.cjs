@@ -242,6 +242,20 @@ ruleTester.run('dto/nested-type', swaggerTypeRule.nestedType, {
 			errors: [{ message: /has no @Type/ }],
 		},
 		{
+			name: 'array factory with a spread is not fixed',
+			code: nestedDto('@Expose() @Type(() => [...models]) nested!: NestedDto[]'),
+			output: null,
+			errors: [
+				{ message: /class-transformer needs the item class, not an array: use @Type\(\(\) => ItemClass\)/ },
+			],
+		},
+		{
+			name: 'added import stays on its own line when code follows the last import',
+			code: "import * as ct from 'class-transformer'; class NestedDto {}\nclass TestDto {\n@ct.Expose() nested!: NestedDto\n}",
+			output: "import * as ct from 'class-transformer';\nimport { Type } from 'class-transformer'\n class NestedDto {}\nclass TestDto {\n@Type(() => NestedDto)\n\t@ct.Expose() nested!: NestedDto\n}",
+			errors: [{ message: /has no @Type/ }],
+		},
+		{
 			name: 'no import to add Type after is not fixed',
 			code: 'declare function Expose(): PropertyDecorator\nclass NestedDto {}\nclass TestDto {\n@Expose() nested!: NestedDto\n}',
 			output: null,

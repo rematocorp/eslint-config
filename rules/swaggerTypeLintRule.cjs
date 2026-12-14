@@ -486,7 +486,13 @@ module.exports.nestedType = {
 			}
 			const lastImport = context.sourceCode.ast.body.filter((node) => node.type === 'ImportDeclaration').pop()
 
-			return lastImport ? [fixer.insertTextAfter(lastImport, "\nimport { Type } from 'class-transformer'")] : null
+			if (!lastImport) {
+				return null
+			}
+			// Break the line after the new import only when code follows the last import on its line
+			const lineEnd = /^[ \t]*(\r?\n|$)/.test(context.sourceCode.text.slice(lastImport.range[1])) ? '' : '\n'
+
+			return [fixer.insertTextAfter(lastImport, `\nimport { Type } from 'class-transformer'${lineEnd}`)]
 		}
 
 		return {
@@ -537,7 +543,9 @@ module.exports.nestedType = {
 					if (isArrayFactory) {
 						const [item] = factory.body.elements
 						const itemText =
-							factory.body.elements.length === 1 && item ? context.sourceCode.getText(item) : null
+							factory.body.elements.length === 1 && item && item.type !== 'SpreadElement'
+								? context.sourceCode.getText(item)
+								: null
 						context.report({
 							node: typeDecorator,
 							message: `Property "${prop}" has @Type(() => [...]). class-transformer needs the item class, not an array: use @Type(() => ${itemText ?? 'ItemClass'}).`,
